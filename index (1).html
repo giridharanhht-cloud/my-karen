@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Karen</title>
+<style>
+:root{color-scheme:dark;--card:#1c0b0d;--ink:#fbeeee;--me:#c8102e;--meink:#fff;--line:#7a1f2b}
+html{background:radial-gradient(circle at 80% 0,#7a0b18,#050000 70%) fixed #050000}
+canvas{position:fixed;inset:0;width:100%;height:100%;z-index:1;pointer-events:none}
+.bar{display:flex;gap:8px;padding:0 10px;width:100%;max-width:720px;margin:auto}
+.bar select{flex:1;min-width:0}
+select{font:inherit;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:12px}
+*{box-sizing:border-box}
+body{margin:0;height:100vh;height:100dvh;display:flex;flex-direction:column;color:var(--ink);font:16px/1.6 system-ui,sans-serif}
+header,form{display:flex;gap:8px;padding:10px;width:100%;max-width:720px;margin:auto}
+header{justify-content:space-between;align-items:center}
+h1{font-size:1.1rem;margin:0}
+#log{flex:1;overflow-y:auto;width:100%;max-width:720px;margin:auto;padding:10px;display:flex;flex-direction:column;gap:10px}
+.m{padding:9px 13px;border-radius:14px;max-width:88%;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--card);align-self:flex-start}
+.user{background:var(--me);color:var(--meink);align-self:flex-end}
+textarea{flex:1;resize:none;font:inherit;padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink)}
+button{font:inherit;border:0;border-radius:12px;padding:8px 16px;background:var(--me);color:var(--meink)}
+button:disabled{opacity:.5}
+</style>
+</head>
+<body>
+<canvas id="web" aria-hidden="true"></canvas>
+<header><h1>Karen</h1><span><button id="mem">Memory</button> <button id="clear">New chat</button></span></header>
+<div class="bar"><button id="mic">🎤 Speak</button><button id="ml">Mic: தமிழ்</button><select id="voice" aria-label="Voice"></select></div>
+<div id="log" aria-live="polite"></div>
+<form id="f"><textarea id="q" rows="2" placeholder="Type here"></textarea><button id="send">Send</button></form>
+<script>
+const MODELS=["gemini-3.5-flash-lite","gemini-3.1-flash-lite"];
+const $=id=>document.getElementById(id);
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
+const L={title:"Karen",hi:"Hi! English, தமிழ், Tanglish: type in any of them.",wait:"…",key:"Paste your Gemini API key",none:"No reply",sys:"Detect the language of the user's latest message and reply in the same one: English in English; Tamil script in Tamil script; Tanglish (Tamil written in English letters) in Tanglish, never in Tamil script."};
+let apiKey=load("key",""), chat=load("chat",[]), busy=false, mem=load("mem",[]);
+
+function add(role,text){
+  const d=document.createElement("div");
+  d.className="m "+role; d.textContent=text;
+  $("log").append(d); $("log").scrollTop=$("log").scrollHeight;
+  return d;
+}
+function render(){
+  $("log").textContent="";
+  if(!chat.length) add("model",L.hi);
+  chat.forEach(m=>add(m.role,m.text));
+}
+function askKey(){
+  const k=prompt(L.key);
+  if(k){apiKey=k.trim();save("key",apiKey)}
+}
+async function ask(){
+  const body=JSON.stringify({
+    system_instruction:{parts:[{text:"You are a helpful personal assistant. "+L.sys+" Your name is Karen. Keep replies short unless asked. Saved facts about the user: "+(mem.join("; ")||"none")+". If the latest message asks you to remember something or states a lasting fact about the user, end your reply with [[MEM: the fact]]. Never save passwords, keys or bank details."}]},
+    contents:chat.slice(-20).map(m=>({role:m.role,parts:[{text:m.text}]}))
+  });
+  let err;
+  for(const model of MODELS){
+    const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+      {method:"POST",headers:{"Content-Type":"application/json","x-goog-api-key":apiKey},body});
+    const data=await r.json();
+    const text=data.candidates?.[0]?.content?.parts?.filter(p=>!p.thought).map(p=>p.text||"").join("");
+    if(r.ok&&text) return text;
+    if([400,401,403].includes(r.status)&&/api key/i.test(data.error?.message||"")){apiKey="";save("key","")}
+    err=`Error ${r.status}: ${data.error?.message||"பதில் வரலை"}`;
+  }
+  throw new Error(err);
+}
+$("f").onsubmit=async e=>{
+  e.preventDefault();
+  const text=$("q").value.trim();
+  if(!text||busy) return;
+  if(!apiKey) askKey();
+  if(!apiKey) return;
+  busy=true; $("send").disabled=true; $("q").value="";
+  chat.push({role:"user",text}); render();
+  const wait=add("model",L.wait);
+  try{
+    let reply=await ask();
+    reply=reply.replace(/\[\[MEM:([\s\S]*?)\]\]/g,(_,f)=>{if(!mem.includes(f.trim()))mem.push(f.trim());return ""}).trim()||"👍";
+    mem=mem.slice(-50); save("mem",mem); speak(reply);
+    chat.push({role:"model",text:reply}); save("chat",chat); render();
+  }catch(x){
+    chat.pop(); wait.textContent=x.message; $("q").value=text;
+  }
+  busy=false; $("send").disabled=false;
+};
+$("q").onkeydown=e=>{
+  if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing&&matchMedia("(pointer:fine)").matches){e.preventDefault();$("f").requestSubmit()}
+};
+$("mem").onclick=()=>{
+  if(!mem.length) return alert("Memory is empty. Say: remember my name is ...");
+  if(confirm("Saved:\n- "+mem.join("\n- ")+"\n\nPress OK to DELETE all, Cancel to keep.")){mem=[];save("mem",mem)}
+};
+const synth=window.speechSynthesis;
+let voiceName=load("voice","");
+function voices(){
+  const list=(synth?.getVoices()||[]).filter(v=>/^(en|ta)/i.test(v.lang));
+  $("voice").replaceChildren(new Option("Default voice",""),new Option("Sound off","off"),...list.map(v=>new Option(`${v.name} (${v.lang})`,v.name)));
+  $("voice").value=voiceName; if($("voice").selectedIndex<0) $("voice").value="";
+}
+function speak(text){
+  if(!synth||voiceName==="off") return;
+  synth.cancel();
+  const u=new SpeechSynthesisUtterance(text.replace(/[*#`_]|\p{Extended_Pictographic}/gu,""));
+  const tamil=/[\u0B80-\u0BFF]/.test(text), all=synth.getVoices();
+  let v=all.find(v=>v.name===voiceName);
+  if(tamil&&!v?.lang.startsWith("ta")) v=all.find(v=>v.lang.startsWith("ta"));
+  u.lang=v?.lang||(tamil?"ta-IN":"en-IN"); if(v) u.voice=v;
+  synth.speak(u);
+}
+$("voice").onchange=()=>{voiceName=$("voice").value;save("voice",voiceName);synth?.cancel();speak("Hi, I am Karen")};
+if(synth) synth.onvoiceschanged=voices;
+voices();
+
+let micLang=load("micLang","ta-IN");
+const showML=()=>$("ml").textContent=micLang==="ta-IN"?"Mic: தமிழ்":"Mic: English";
+$("ml").onclick=()=>{micLang=micLang==="ta-IN"?"en-IN":"ta-IN";save("micLang",micLang);showML()};
+showML();
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+$("mic").onclick=()=>{
+  if(!SR) return alert("Voice input is not supported in this browser. Try Chrome.");
+  if(busy) return;
+  synth?.cancel();
+  const rec=new SR(); rec.lang=micLang;
+  $("mic").disabled=true; $("mic").textContent="Listening…";
+  rec.onresult=e=>{$("q").value=e.results[0][0].transcript;$("f").requestSubmit()};
+  rec.onerror=e=>{if(e.error==="not-allowed") alert("Please allow microphone permission.")};
+  rec.onend=()=>{$("mic").disabled=false;$("mic").textContent="🎤 Speak"};
+  rec.start();
+};
+$("clear").onclick=()=>{if(busy)return;chat=[];save("chat",chat);render()};
+render();
+
+const c=$("web"),g=c.getContext("2d"),still=matchMedia("(prefers-reduced-motion: reduce)").matches;
+let shots=[],running=false;
+function net(x,y,R,a){
+  g.strokeStyle=`rgba(255,170,170,${a})`; g.lineWidth=1; g.beginPath();
+  const n=10,pt=(i,d)=>[x+Math.cos(i*2*Math.PI/n)*d,y+Math.sin(i*2*Math.PI/n)*d];
+  for(let i=0;i<n;i++){g.moveTo(x,y);g.lineTo(...pt(i,R))}
+  for(let k=1;k<=5;k++){const d=R*k/5;g.moveTo(...pt(0,d));for(let i=1;i<=n;i++)g.quadraticCurveTo(...pt(i-.5,d*.82),...pt(i,d))}
+  g.stroke();
+}
+function draw(now=performance.now()){
+  g.clearRect(0,0,c.width,c.height);
+  net(0,0,230,.28); net(c.width,c.height,280,.2);
+  shots=shots.filter(s=>now-s.t<900);
+  for(const s of shots){
+    const p=(now-s.t)/900,f=Math.min(p*3,1),a=1-p;
+    g.strokeStyle=`rgba(255,60,80,${a})`; g.lineWidth=2; g.beginPath();
+    g.moveTo(s.x<c.width/2?0:c.width,c.height);
+    const sx=s.x<c.width/2?0:c.width;
+    g.lineTo(sx+(s.x-sx)*f,c.height+(s.y-c.height)*f); g.stroke();
+    if(f===1) net(s.x,s.y,20+90*p,a);
+  }
+  running=shots.length>0;
+  if(running) requestAnimationFrame(draw);
+}
+function size(){c.width=innerWidth;c.height=innerHeight;draw()}
+addEventListener("resize",size);
+addEventListener("pointerdown",e=>{
+  if(still||!e.target.closest("button")) return;
+  shots.push({x:e.clientX,y:e.clientY,t:performance.now()});
+  if(!running){running=true;requestAnimationFrame(draw)}
+});
+size();
+</script>
+</body>
+</html>
